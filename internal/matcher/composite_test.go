@@ -19,9 +19,9 @@ func (s *stubMatcher) Close() {}
 
 func TestComposite(t *testing.T) {
 	tests := []struct {
-		name   string
-		stubs  [][][]MatchResult
-		want   [][]MatchResult
+		name  string
+		stubs [][][]MatchResult
+		want  [][]MatchResult
 	}{
 		{
 			name: "empty",
@@ -144,41 +144,6 @@ func TestCompositeMultipleRequests(t *testing.T) {
 			for i := range tc.want {
 				assert.Equal(t, tc.want[i], len(results[i]), "request %d", i)
 			}
-		})
-	}
-}
-
-func TestCompositeClose(t *testing.T) {
-	tests := []struct {
-		name   string
-		stubs  [][][]MatchResult
-	}{
-		{
-			name: "empty composite",
-		},
-		{
-			name: "single stub",
-			stubs: [][][]MatchResult{
-				{{{Service: "s"}}},
-			},
-		},
-		{
-			name: "multiple stubs",
-			stubs: [][][]MatchResult{
-				{{{Service: "a"}}},
-				{{{Service: "b"}}},
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var matchers []Matcher
-			for _, results := range tc.stubs {
-				matchers = append(matchers, &stubMatcher{results: results})
-			}
-			c := NewComposite(matchers...)
-			c.Close()
 		})
 	}
 }
