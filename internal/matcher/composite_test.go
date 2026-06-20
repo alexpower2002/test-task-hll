@@ -11,17 +11,25 @@ type stubMatcher struct {
 	results [][]MatchResult
 }
 
-func (s *stubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) [][]MatchResult {
-	return s.results
+func (s *stubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) ([][]MatchResult, error) {
+	return s.results, nil
 }
 
 func (s *stubMatcher) Close() {}
 
+type errStubMatcher struct{}
+
+func (e *errStubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) ([][]MatchResult, error) {
+	return nil, assert.AnError
+}
+
+func (e *errStubMatcher) Close() {}
+
 func TestComposite(t *testing.T) {
 	tests := []struct {
-		name  string
-		stubs [][][]MatchResult
-		want  [][]MatchResult
+		name     string
+		matchers []Matcher
+		want     [][]MatchResult
 	}{
 		{
 			name: "empty",
@@ -29,8 +37,8 @@ func TestComposite(t *testing.T) {
 		},
 		{
 			name: "single matcher",
-			stubs: [][][]MatchResult{
-				{{{Service: "http", Product: "Apache", Version: "2.4.41"}}},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{{Service: "http", Product: "Apache", Version: "2.4.41"}}}},
 			},
 			want: [][]MatchResult{
 				{{Service: "http", Product: "Apache", Version: "2.4.41"}},
@@ -38,9 +46,9 @@ func TestComposite(t *testing.T) {
 		},
 		{
 			name: "two matchers merge one request",
-			stubs: [][][]MatchResult{
-				{{{Service: "s1", Product: "First"}}},
-				{{{Service: "s2", Product: "Second"}}},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{{Service: "s1", Product: "First"}}}},
+				&stubMatcher{results: [][]MatchResult{{{Service: "s2", Product: "Second"}}}},
 			},
 			want: [][]MatchResult{
 				{{Service: "s1", Product: "First"}, {Service: "s2", Product: "Second"}},
@@ -48,9 +56,9 @@ func TestComposite(t *testing.T) {
 		},
 		{
 			name: "matcher with no results",
-			stubs: [][][]MatchResult{
-				{nil},
-				{{{Service: "s", Product: "P"}}},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{nil}},
+				&stubMatcher{results: [][]MatchResult{{{Service: "s", Product: "P"}}}},
 			},
 			want: [][]MatchResult{
 				{{Service: "s", Product: "P"}},
@@ -60,11 +68,7 @@ func TestComposite(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var matchers []Matcher
-			for _, results := range tc.stubs {
-				matchers = append(matchers, &stubMatcher{results: results})
-			}
-			c := NewComposite(matchers...)
+			c := NewComposite(tc.matchers...)
 
 			dataLen := 0
 			if tc.want != nil {
@@ -75,7 +79,8 @@ func TestComposite(t *testing.T) {
 			for i := range batch {
 				batch[i] = []byte("ignored")
 			}
-			results := c.MatchAllParallel(batch, 1, 1)
+			results, err := c.MatchAllParallel(batch, 1, 1)
+			require.NoError(t, err)
 
 			if tc.want == nil {
 				require.Equal(t, 0, len(results))
@@ -96,49 +101,85 @@ func TestComposite(t *testing.T) {
 
 func TestCompositeMultipleRequests(t *testing.T) {
 	tests := []struct {
-		name  string
-		stubs [][][]MatchResult
-		want  []int
+		name     string
+		matchers []Matcher
+		want     []int
+		workers  int
+		batches  int
+		wantErr  bool
 	}{
 		{
 			name: "single matcher some requests match",
-			stubs: [][][]MatchResult{
-				{{{Service: "s"}}, nil, {{Service: "s"}}},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{{Service: "s"}}, nil, {{Service: "s"}}}},
 			},
-			want: []int{1, 0, 1},
+			want:    []int{1, 0, 1},
+			workers: 2, batches: 2,
 		},
 		{
 			name: "two matchers fill different requests",
-			stubs: [][][]MatchResult{
-				{{{Service: "s1"}}, nil, nil},
-				{nil, nil, {{Service: "s2"}}},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{{Service: "s1"}}, nil, nil}},
+				&stubMatcher{results: [][]MatchResult{nil, nil, {{Service: "s2"}}}},
 			},
-			want: []int{1, 0, 1},
+			want:    []int{1, 0, 1},
+			workers: 2, batches: 2,
 		},
 		{
 			name: "two matchers merge same request",
-			stubs: [][][]MatchResult{
-				{{MatchResult{Service: "s1"}}, nil},
-				{{MatchResult{Service: "s2"}}, nil},
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{MatchResult{Service: "s1"}}, nil}},
+				&stubMatcher{results: [][]MatchResult{{MatchResult{Service: "s2"}}, nil}},
 			},
-			want: []int{2, 0},
+			want:    []int{2, 0},
+			workers: 2, batches: 2,
+		},
+		{
+			name:    "zero workers",
+			workers: 0, batches: 1,
+			wantErr: true,
+		},
+		{
+			name:    "zero batch size",
+			workers: 1, batches: 0,
+			wantErr: true,
+		},
+		{
+			name: "first matcher returns error",
+			matchers: []Matcher{
+				&errStubMatcher{},
+				&stubMatcher{results: [][]MatchResult{{{Service: "s2"}}}},
+			},
+			workers: 1, batches: 1,
+			wantErr: true,
+		},
+		{
+			name: "second matcher returns error",
+			matchers: []Matcher{
+				&stubMatcher{results: [][]MatchResult{{{Service: "s1"}}}},
+				&errStubMatcher{},
+			},
+			workers: 1, batches: 1,
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var matchers []Matcher
-			for _, results := range tc.stubs {
-				matchers = append(matchers, &stubMatcher{results: results})
-			}
-			c := NewComposite(matchers...)
+			c := NewComposite(tc.matchers...)
 
 			dataLen := len(tc.want)
 			batch := make([][]byte, dataLen)
 			for i := range batch {
 				batch[i] = []byte("ignored")
 			}
-			results := c.MatchAllParallel(batch, 2, 2)
+
+			results, err := c.MatchAllParallel(batch, tc.workers, tc.batches)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 
 			require.Equal(t, dataLen, len(results))
 			for i := range tc.want {
