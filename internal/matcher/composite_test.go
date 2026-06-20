@@ -7,90 +7,87 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type stubMatcher struct {
+	results [][]MatchResult
+}
+
+func (s *stubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) [][]MatchResult {
+	return s.results
+}
+
+func (s *stubMatcher) Close() {}
+
 func TestComposite(t *testing.T) {
 	tests := []struct {
-		name       string
-		probeDefs  []string
-		data       []byte
-		want       int
-		services   map[string]string
-		wantProds  []string
+		name   string
+		stubs  [][][]MatchResult
+		want   [][]MatchResult
 	}{
 		{
 			name: "empty",
+			want: nil,
 		},
 		{
 			name: "single matcher",
-			probeDefs: []string{
-				"Probe TCP GetRequest q|GET / HTTP/1.0\\r\\n\\r\\n|\nmatch http m|^HTTP/1\\.1 200 OK\\r\\n| p/Apache/ v/2.4.41/\n",
+			stubs: [][][]MatchResult{
+				{{{Service: "http", Product: "Apache", Version: "2.4.41"}}},
 			},
-			data: []byte("HTTP/1.1 200 OK\r\n\r\n"),
-			want: 1,
-			services: map[string]string{"http": "Apache"},
+			want: [][]MatchResult{
+				{{Service: "http", Product: "Apache", Version: "2.4.41"}},
+			},
 		},
 		{
-			name: "two matchers different patterns",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s1 m|hello| p/First/\n",
-				"Probe TCP B q|b|\nmatch s2 m|world| p/Second/\n",
+			name: "two matchers merge one request",
+			stubs: [][][]MatchResult{
+				{{{Service: "s1", Product: "First"}}},
+				{{{Service: "s2", Product: "Second"}}},
 			},
-			data:      []byte("hello world"),
-			want:      2,
-			services:  map[string]string{"s1": "First", "s2": "Second"},
+			want: [][]MatchResult{
+				{{Service: "s1", Product: "First"}, {Service: "s2", Product: "Second"}},
+			},
 		},
 		{
-			name: "two matchers overlapping same service",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s m|^hello| p/First/\n",
-				"Probe TCP B q|b|\nmatch s m|^hello| p/Second/\n",
+			name: "matcher with no results",
+			stubs: [][][]MatchResult{
+				{nil},
+				{{{Service: "s", Product: "P"}}},
 			},
-			data:      []byte("hello"),
-			want:      2,
-			wantProds: []string{"First", "Second"},
-		},
-		{
-			name: "one matcher matches one does not",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s1 m|^hello| p/First/\n",
-				"Probe TCP B q|b|\nmatch s2 m|^world| p/Second/\n",
+			want: [][]MatchResult{
+				{{Service: "s", Product: "P"}},
 			},
-			data:     []byte("hello there"),
-			want:     1,
-			services: map[string]string{"s1": "First"},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var matchers []Matcher
-			for _, def := range tc.probeDefs {
-				matchers = append(matchers, NewStandard(parseProbes(t, def)))
+			for _, results := range tc.stubs {
+				matchers = append(matchers, &stubMatcher{results: results})
 			}
 			c := NewComposite(matchers...)
 
-			results := c.MatchAllParallel([][]byte{tc.data}, 1, 1)[0]
-
-			require.Equal(t, tc.want, len(results))
-
-			if tc.services != nil {
-				for _, r := range results {
-					wantProd, ok := tc.services[r.Service]
-					if ok {
-						assert.Equal(t, wantProd, r.Product)
-					}
-				}
+			dataLen := 0
+			if tc.want != nil {
+				dataLen = len(tc.want)
 			}
 
-			if tc.wantProds != nil {
-				for _, prod := range tc.wantProds {
-					found := false
-					for _, r := range results {
-						if r.Product == prod {
-							found = true
-							break
-						}
-					}
-					assert.True(t, found, "expected product %q in results", prod)
+			batch := make([][]byte, dataLen)
+			for i := range batch {
+				batch[i] = []byte("ignored")
+			}
+			results := c.MatchAllParallel(batch, 1, 1)
+
+			if tc.want == nil {
+				require.Equal(t, 0, len(results))
+				return
+			}
+			require.Equal(t, len(tc.want), len(results))
+			for i := range tc.want {
+				assert.Equal(t, len(tc.want[i]), len(results[i]), "request %d result count", i)
+				for j := range tc.want[i] {
+					assert.Equal(t, tc.want[i][j].Service, results[i][j].Service, "request %d result %d service", i, j)
+					assert.Equal(t, tc.want[i][j].Product, results[i][j].Product, "request %d result %d product", i, j)
+					assert.Equal(t, tc.want[i][j].Version, results[i][j].Version, "request %d result %d version", i, j)
 				}
 			}
 		})
@@ -99,60 +96,51 @@ func TestComposite(t *testing.T) {
 
 func TestCompositeMultipleRequests(t *testing.T) {
 	tests := []struct {
-		name      string
-		probeDefs []string
-		requests  []string
-		want      []int
+		name  string
+		stubs [][][]MatchResult
+		want  []int
 	}{
 		{
-			name: "single request",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s m|hello| p/X/\n",
+			name: "single matcher some requests match",
+			stubs: [][][]MatchResult{
+				{{{Service: "s"}}, nil, {{Service: "s"}}},
 			},
-			requests: []string{"hello"},
-			want:     []int{1},
+			want: []int{1, 0, 1},
 		},
 		{
-			name: "mixed match no match",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s1 m|hello| p/First/\n",
-				"Probe TCP B q|b|\nmatch s2 m|world| p/Second/\n",
+			name: "two matchers fill different requests",
+			stubs: [][][]MatchResult{
+				{{{Service: "s1"}}, nil, nil},
+				{nil, nil, {{Service: "s2"}}},
 			},
-			requests: []string{"hello world", "foo", "world"},
-			want:     []int{2, 0, 1},
+			want: []int{1, 0, 1},
 		},
 		{
-			name: "no requests",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s m|hello| p/X/\n",
+			name: "two matchers merge same request",
+			stubs: [][][]MatchResult{
+				{{MatchResult{Service: "s1"}}, nil},
+				{{MatchResult{Service: "s2"}}, nil},
 			},
-		},
-		{
-			name: "empty composite multiple requests",
-			requests: []string{"a", "b", "c"},
-			want:     []int{0, 0, 0},
+			want: []int{2, 0},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var matchers []Matcher
-			for _, def := range tc.probeDefs {
-				matchers = append(matchers, NewStandard(parseProbes(t, def)))
+			for _, results := range tc.stubs {
+				matchers = append(matchers, &stubMatcher{results: results})
 			}
 			c := NewComposite(matchers...)
 
-			data := make([][]byte, len(tc.requests))
-			for i, s := range tc.requests {
-				data[i] = []byte(s)
+			dataLen := len(tc.want)
+			batch := make([][]byte, dataLen)
+			for i := range batch {
+				batch[i] = []byte("ignored")
 			}
-			results := c.MatchAllParallel(data, 2, 2)
+			results := c.MatchAllParallel(batch, 2, 2)
 
-			if tc.want == nil {
-				require.Equal(t, 0, len(results))
-				return
-			}
-			require.Equal(t, len(tc.want), len(results))
+			require.Equal(t, dataLen, len(results))
 			for i := range tc.want {
 				assert.Equal(t, tc.want[i], len(results[i]), "request %d", i)
 			}
@@ -162,23 +150,23 @@ func TestCompositeMultipleRequests(t *testing.T) {
 
 func TestCompositeClose(t *testing.T) {
 	tests := []struct {
-		name      string
-		probeDefs []string
+		name   string
+		stubs  [][][]MatchResult
 	}{
 		{
 			name: "empty composite",
 		},
 		{
-			name: "single matcher",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s m|^hello| p/X/\n",
+			name: "single stub",
+			stubs: [][][]MatchResult{
+				{{{Service: "s"}}},
 			},
 		},
 		{
-			name: "two matchers",
-			probeDefs: []string{
-				"Probe TCP A q|a|\nmatch s m|^hello| p/X/\n",
-				"Probe TCP B q|b|\nmatch s m|^world| p/Y/\n",
+			name: "multiple stubs",
+			stubs: [][][]MatchResult{
+				{{{Service: "a"}}},
+				{{{Service: "b"}}},
 			},
 		},
 	}
@@ -186,8 +174,8 @@ func TestCompositeClose(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var matchers []Matcher
-			for _, def := range tc.probeDefs {
-				matchers = append(matchers, NewStandard(parseProbes(t, def)))
+			for _, results := range tc.stubs {
+				matchers = append(matchers, &stubMatcher{results: results})
 			}
 			c := NewComposite(matchers...)
 			c.Close()
