@@ -31,15 +31,11 @@ type stdPattern struct {
 type Standard struct {
 	patterns   []stdPattern
 	numWorkers int
-	batchSize  int
 }
 
-func NewStandard(patterns []probes.Pattern, numWorkers, batchSize int) (*Standard, error) {
+func NewStandard(patterns []probes.Pattern, numWorkers int) (*Standard, error) {
 	if numWorkers <= 0 {
 		return nil, fmt.Errorf("numWorkers must be positive, got %d", numWorkers)
-	}
-	if batchSize <= 0 {
-		return nil, fmt.Errorf("batchSize must be positive, got %d", batchSize)
 	}
 	var compiled []stdPattern
 	for _, p := range patterns {
@@ -68,7 +64,7 @@ func NewStandard(patterns []probes.Pattern, numWorkers, batchSize int) (*Standar
 		})
 	}
 	log.Printf("std: compiled %d patterns", len(compiled))
-	return &Standard{patterns: compiled, numWorkers: numWorkers, batchSize: batchSize}, nil
+	return &Standard{patterns: compiled, numWorkers: numWorkers}, nil
 }
 
 func (m *Standard) Close() {}
@@ -93,36 +89,23 @@ func (m *Standard) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
 	total := len(data)
 	out := make([][]MatchResult, total)
 
-	type batch struct {
-		start int
-		end   int
-	}
-
-	numBatches := (total + m.batchSize - 1) / m.batchSize
-	batchCh := make(chan batch, numBatches)
+	workCh := make(chan int, total)
 
 	var wg sync.WaitGroup
 	for w := 0; w < m.numWorkers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for b := range batchCh {
-				for i := b.start; i < b.end; i++ {
-					matches := m.matchOne(data[i])
-					out[i] = matches
-				}
+			for i := range workCh {
+				out[i] = m.matchOne(data[i])
 			}
 		}()
 	}
 
-	for start := 0; start < total; start += m.batchSize {
-		end := start + m.batchSize
-		if end > total {
-			end = total
-		}
-		batchCh <- batch{start: start, end: end}
+	for i := 0; i < total; i++ {
+		workCh <- i
 	}
-	close(batchCh)
+	close(workCh)
 
 	wg.Wait()
 	return out, nil

@@ -62,7 +62,7 @@ func TestStandardMatch(t *testing.T) {
 
 		for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := NewStandard(tc.patterns, 1, 1)
+			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
 			allResults, err := m.MatchAllParallel([][]byte{tc.data})
 			require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestStandardMatchVsSoftmatch(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := NewStandard(tc.patterns, 1, 1)
+			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
 			allResults, err := m.MatchAllParallel([][]byte{tc.data})
 			require.NoError(t, err)
@@ -145,49 +145,44 @@ func TestStandardMatchVsSoftmatch(t *testing.T) {
 
 func TestStandardMatchAllParallel(t *testing.T) {
 	tests := []struct {
-		name                   string
-		patterns               []probes.Pattern
-		data                   [][]byte
-		workers, batches       int
-		want                   []int
-		wantErr                bool
+		name     string
+		patterns []probes.Pattern
+		data     [][]byte
+		workers  int
+		want     []int
+		wantErr  bool
 	}{
 		{
 			name:     "single request",
 			patterns: []probes.Pattern{p("http", "TCP GetRequest", probes.MatchExact, `^HTTP/1\.1 200 OK\r\n`, "Apache", "")},
 			data:     [][]byte{[]byte("HTTP/1.1 200 OK\r\n\r\n")},
-			workers: 1, batches: 1,
-			want: []int{1},
+			workers: 1,
+			want:    []int{1},
 		},
 		{
 			name:     "all no matches",
 			patterns: []probes.Pattern{p("http", "TCP GetRequest", probes.MatchExact, `^HTTP/1\.1 200 OK\r\n`, "Apache", "")},
 			data:     [][]byte{[]byte("HELO\r\n"), []byte("220 smtp\r\n")},
-			workers: 1, batches: 2,
-			want: []int{0, 0},
+			workers: 1,
+			want:    []int{0, 0},
 		},
 		{
 			name:     "mixed match and no match",
 			patterns: []probes.Pattern{p("http", "TCP GetRequest", probes.MatchExact, `^HTTP/1\.1 200 OK\r\n`, "Apache", "")},
 			data:     [][]byte{[]byte("HTTP/1.1 200 OK\r\n\r\n"), []byte("HELO\r\n"), []byte("HTTP/1.1 200 OK\r\n\r\n")},
-			workers: 2, batches: 2,
-			want: []int{1, 0, 1},
+			workers: 2,
+			want:    []int{1, 0, 1},
 		},
 		{
-			name:     "zero workers",
-			workers:  0, batches: 1,
-			wantErr: true,
-		},
-		{
-			name:     "zero batch size",
-			workers:  1, batches: 0,
+			name:    "zero workers",
+			workers: 0,
 			wantErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := NewStandard(tc.patterns, tc.workers, tc.batches)
+			m, err := NewStandard(tc.patterns, tc.workers)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -239,7 +234,7 @@ func TestPatternInfoPopulated(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := NewStandard(tc.patterns, 1, 1)
+			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
 			allResults, err := m.MatchAllParallel([][]byte{[]byte(tc.data)})
 			require.NoError(t, err)

@@ -10,20 +10,16 @@ type Matcher interface {
 type Composite struct {
 	matchers   []Matcher
 	numWorkers int
-	batchSize  int
 }
 
-func NewComposite(numWorkers, batchSize int, matchers ...Matcher) (*Composite, error) {
+func NewComposite(numWorkers int, matchers ...Matcher) (*Composite, error) {
 	if numWorkers <= 0 {
 		return nil, fmt.Errorf("numWorkers must be positive, got %d", numWorkers)
-	}
-	if batchSize <= 0 {
-		return nil, fmt.Errorf("batchSize must be positive, got %d", batchSize)
 	}
 	if len(matchers) == 0 {
 		return nil, fmt.Errorf("composite requires at least one matcher")
 	}
-	return &Composite{numWorkers: numWorkers, batchSize: batchSize, matchers: matchers}, nil
+	return &Composite{numWorkers: numWorkers, matchers: matchers}, nil
 }
 
 func (c *Composite) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {

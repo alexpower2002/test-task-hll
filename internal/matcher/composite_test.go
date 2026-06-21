@@ -69,7 +69,7 @@ func TestComposite(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := NewComposite(1, 1, tc.matchers...)
+			c, err := NewComposite(1, tc.matchers...)
 			if tc.wantNewErr {
 				require.Error(t, err)
 				return
@@ -103,7 +103,6 @@ func TestCompositeMultipleRequests(t *testing.T) {
 		matchers   []Matcher
 		want       []int
 		workers    int
-		batches    int
 		wantNewErr bool
 		wantRunErr bool
 	}{
@@ -113,7 +112,7 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&stubMatcher{results: [][]MatchResult{{{Service: "s"}}, nil, {{Service: "s"}}}},
 			},
 			want:    []int{1, 0, 1},
-			workers: 2, batches: 2,
+			workers: 2,
 		},
 		{
 			name: "two matchers fill different requests",
@@ -122,7 +121,7 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&stubMatcher{results: [][]MatchResult{nil, nil, {{Service: "s2"}}}},
 			},
 			want:    []int{1, 0, 1},
-			workers: 2, batches: 2,
+			workers: 2,
 		},
 		{
 			name: "two matchers merge same request",
@@ -131,16 +130,11 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&stubMatcher{results: [][]MatchResult{{MatchResult{Service: "s2"}}, nil}},
 			},
 			want:    []int{2, 0},
-			workers: 2, batches: 2,
+			workers: 2,
 		},
 		{
 			name:       "zero workers",
-			workers:    0, batches: 1,
-			wantNewErr: true,
-		},
-		{
-			name:       "zero batch size",
-			workers:    1, batches: 0,
+			workers:    0,
 			wantNewErr: true,
 		},
 		{
@@ -149,7 +143,7 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&errStubMatcher{},
 				&stubMatcher{results: [][]MatchResult{{{Service: "s2"}}}},
 			},
-			workers:    1, batches: 1,
+			workers:    1,
 			wantRunErr: true,
 		},
 		{
@@ -158,14 +152,14 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&stubMatcher{results: [][]MatchResult{{{Service: "s1"}}}},
 				&errStubMatcher{},
 			},
-			workers:    1, batches: 1,
+			workers:    1,
 			wantRunErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := NewComposite(tc.workers, tc.batches, tc.matchers...)
+			c, err := NewComposite(tc.workers, tc.matchers...)
 			if tc.wantNewErr {
 				require.Error(t, err)
 				return
