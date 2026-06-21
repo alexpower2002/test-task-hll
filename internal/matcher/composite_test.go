@@ -11,7 +11,7 @@ type stubMatcher struct {
 	results [][]MatchResult
 }
 
-func (s *stubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) ([][]MatchResult, error) {
+func (s *stubMatcher) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
 	return s.results, nil
 }
 
@@ -19,7 +19,7 @@ func (s *stubMatcher) Close() {}
 
 type errStubMatcher struct{}
 
-func (e *errStubMatcher) MatchAllParallel(data [][]byte, numWorkers int, batchSize int) ([][]MatchResult, error) {
+func (e *errStubMatcher) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
 	return nil, assert.AnError
 }
 
@@ -27,13 +27,14 @@ func (e *errStubMatcher) Close() {}
 
 func TestComposite(t *testing.T) {
 	tests := []struct {
-		name     string
-		matchers []Matcher
-		want     [][]MatchResult
+		name       string
+		matchers   []Matcher
+		want       [][]MatchResult
+		wantNewErr bool
 	}{
 		{
-			name: "empty",
-			want: nil,
+			name:       "empty",
+			wantNewErr: true,
 		},
 		{
 			name: "single matcher",
@@ -68,24 +69,21 @@ func TestComposite(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewComposite(tc.matchers...)
-
-			dataLen := 0
-			if tc.want != nil {
-				dataLen = len(tc.want)
+			c, err := NewComposite(1, 1, tc.matchers...)
+			if tc.wantNewErr {
+				require.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
 
+			dataLen := len(tc.want)
 			batch := make([][]byte, dataLen)
 			for i := range batch {
 				batch[i] = []byte("ignored")
 			}
-			results, err := c.MatchAllParallel(batch, 1, 1)
+			results, err := c.MatchAllParallel(batch)
 			require.NoError(t, err)
 
-			if tc.want == nil {
-				require.Equal(t, 0, len(results))
-				return
-			}
 			require.Equal(t, len(tc.want), len(results))
 			for i := range tc.want {
 				assert.Equal(t, len(tc.want[i]), len(results[i]), "request %d result count", i)
@@ -101,12 +99,13 @@ func TestComposite(t *testing.T) {
 
 func TestCompositeMultipleRequests(t *testing.T) {
 	tests := []struct {
-		name     string
-		matchers []Matcher
-		want     []int
-		workers  int
-		batches  int
-		wantErr  bool
+		name       string
+		matchers   []Matcher
+		want       []int
+		workers    int
+		batches    int
+		wantNewErr bool
+		wantRunErr bool
 	}{
 		{
 			name: "single matcher some requests match",
@@ -135,14 +134,14 @@ func TestCompositeMultipleRequests(t *testing.T) {
 			workers: 2, batches: 2,
 		},
 		{
-			name:    "zero workers",
-			workers: 0, batches: 1,
-			wantErr: true,
+			name:       "zero workers",
+			workers:    0, batches: 1,
+			wantNewErr: true,
 		},
 		{
-			name:    "zero batch size",
-			workers: 1, batches: 0,
-			wantErr: true,
+			name:       "zero batch size",
+			workers:    1, batches: 0,
+			wantNewErr: true,
 		},
 		{
 			name: "first matcher returns error",
@@ -150,8 +149,8 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&errStubMatcher{},
 				&stubMatcher{results: [][]MatchResult{{{Service: "s2"}}}},
 			},
-			workers: 1, batches: 1,
-			wantErr: true,
+			workers:    1, batches: 1,
+			wantRunErr: true,
 		},
 		{
 			name: "second matcher returns error",
@@ -159,14 +158,19 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				&stubMatcher{results: [][]MatchResult{{{Service: "s1"}}}},
 				&errStubMatcher{},
 			},
-			workers: 1, batches: 1,
-			wantErr: true,
+			workers:    1, batches: 1,
+			wantRunErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewComposite(tc.matchers...)
+			c, err := NewComposite(tc.workers, tc.batches, tc.matchers...)
+			if tc.wantNewErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 
 			dataLen := len(tc.want)
 			batch := make([][]byte, dataLen)
@@ -174,8 +178,8 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				batch[i] = []byte("ignored")
 			}
 
-			results, err := c.MatchAllParallel(batch, tc.workers, tc.batches)
-			if tc.wantErr {
+			results, err := c.MatchAllParallel(batch)
+			if tc.wantRunErr {
 				require.Error(t, err)
 				return
 			}

@@ -1,7 +1,5 @@
 package probes
 
-import "regexp"
-
 type MatchType int
 
 const (
@@ -19,7 +17,6 @@ type Pattern struct {
 	ServiceName string
 	ProbeName   string
 	Type        MatchType
-	Regex       *regexp.Regexp
 	Product     string
 	Version     string
 
