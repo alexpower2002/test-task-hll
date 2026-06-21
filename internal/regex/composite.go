@@ -1,9 +1,9 @@
-package matcher
+package regex
 
 import "fmt"
 
 type Matcher interface {
-	MatchAllParallel(data [][]byte) ([][]MatchResult, error)
+	MatchRegex(data [][]byte) ([][]MatchResult, error)
 	Close()
 }
 
@@ -22,13 +22,13 @@ func NewComposite(numWorkers int, matchers ...Matcher) (*Composite, error) {
 	return &Composite{numWorkers: numWorkers, matchers: matchers}, nil
 }
 
-func (c *Composite) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
-	results, err := c.matchers[0].MatchAllParallel(data)
+func (c *Composite) MatchRegex(data [][]byte) ([][]MatchResult, error) {
+	results, err := c.matchers[0].MatchRegex(data)
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range c.matchers[1:] {
-		r, err := m.MatchAllParallel(data)
+		r, err := m.MatchRegex(data)
 		if err != nil {
 			return nil, err
 		}

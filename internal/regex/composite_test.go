@@ -1,4 +1,4 @@
-package matcher
+package regex
 
 import (
 	"testing"
@@ -11,7 +11,7 @@ type stubMatcher struct {
 	results [][]MatchResult
 }
 
-func (s *stubMatcher) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
+func (s *stubMatcher) MatchRegex(data [][]byte) ([][]MatchResult, error) {
 	return s.results, nil
 }
 
@@ -19,7 +19,7 @@ func (s *stubMatcher) Close() {}
 
 type errStubMatcher struct{}
 
-func (e *errStubMatcher) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
+func (e *errStubMatcher) MatchRegex(data [][]byte) ([][]MatchResult, error) {
 	return nil, assert.AnError
 }
 
@@ -81,7 +81,7 @@ func TestComposite(t *testing.T) {
 			for i := range batch {
 				batch[i] = []byte("ignored")
 			}
-			results, err := c.MatchAllParallel(batch)
+			results, err := c.MatchRegex(batch)
 			require.NoError(t, err)
 
 			require.Equal(t, len(tc.want), len(results))
@@ -172,7 +172,7 @@ func TestCompositeMultipleRequests(t *testing.T) {
 				batch[i] = []byte("ignored")
 			}
 
-			results, err := c.MatchAllParallel(batch)
+			results, err := c.MatchRegex(batch)
 			if tc.wantRunErr {
 				require.Error(t, err)
 				return

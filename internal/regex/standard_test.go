@@ -1,4 +1,4 @@
-package matcher
+package regex
 
 import (
 	"testing"
@@ -64,7 +64,7 @@ func TestStandardMatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
-			allResults, err := m.MatchAllParallel([][]byte{tc.data})
+			allResults, err := m.MatchRegex([][]byte{tc.data})
 			require.NoError(t, err)
 			results := allResults[0]
 
@@ -120,7 +120,7 @@ func TestStandardMatchVsSoftmatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
-			allResults, err := m.MatchAllParallel([][]byte{tc.data})
+			allResults, err := m.MatchRegex([][]byte{tc.data})
 			require.NoError(t, err)
 			results := allResults[0]
 
@@ -143,7 +143,7 @@ func TestStandardMatchVsSoftmatch(t *testing.T) {
 	}
 }
 
-func TestStandardMatchAllParallel(t *testing.T) {
+func TestStandardMatchRegex(t *testing.T) {
 	tests := []struct {
 		name     string
 		patterns []probes.Pattern
@@ -189,7 +189,7 @@ func TestStandardMatchAllParallel(t *testing.T) {
 			}
 			require.NoError(t, err)
 
-			results, err := m.MatchAllParallel(tc.data)
+			results, err := m.MatchRegex(tc.data)
 			require.NoError(t, err)
 
 			require.Equal(t, len(tc.want), len(results))
@@ -236,7 +236,7 @@ func TestPatternInfoPopulated(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := NewStandard(tc.patterns, 1)
 			require.NoError(t, err)
-			allResults, err := m.MatchAllParallel([][]byte{[]byte(tc.data)})
+			allResults, err := m.MatchRegex([][]byte{[]byte(tc.data)})
 			require.NoError(t, err)
 			results := allResults[0]
 

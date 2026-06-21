@@ -1,4 +1,4 @@
-package matcher
+package regex
 
 import (
 	"fmt"
@@ -85,7 +85,7 @@ func (m *Standard) matchOne(data []byte) []MatchResult {
 	return results
 }
 
-func (m *Standard) MatchAllParallel(data [][]byte) ([][]MatchResult, error) {
+func (m *Standard) MatchRegex(data [][]byte) ([][]MatchResult, error) {
 	total := len(data)
 	out := make([][]MatchResult, total)
 
