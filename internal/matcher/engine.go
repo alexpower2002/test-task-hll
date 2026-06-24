@@ -1,17 +1,22 @@
 package matcher
 
 import (
-	"compress/gzip"
-	"encoding/json"
+	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"test-task-hll/internal/normalizer"
 	"test-task-hll/internal/probes"
 	"test-task-hll/internal/regex"
+
+	"github.com/goccy/go-json"
+	"github.com/klauspost/pgzip"
 )
 
 type PerfMetrics struct {
@@ -26,12 +31,26 @@ type PerfMetrics struct {
 }
 
 type Engine struct {
-	inner regex.Matcher
+	inner      regex.Matcher
+	numWorkers int
 }
 
 func NewEngine(engineNames string, allProbes []probes.Probe, numWorkers int) (*Engine, error) {
+	runtime.GOMAXPROCS(numWorkers)
+	parts := strings.Split(engineNames, ",")
+	if len(parts) > 2 {
+		return nil, fmt.Errorf("at most 2 engines allowed, got %d: %s", len(parts), engineNames)
+	}
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if seen[p] {
+			return nil, fmt.Errorf("duplicate engine: %s", p)
+		}
+		seen[p] = true
+	}
 	var instances []regex.Matcher
-	for _, name := range strings.Split(engineNames, ",") {
+	for _, name := range parts {
 		name = strings.TrimSpace(name)
 		switch name {
 		case "hyperscan":
@@ -54,6 +73,14 @@ func NewEngine(engineNames string, allProbes []probes.Probe, numWorkers int) (*E
 			var pcre2Patterns []probes.Pattern
 			for _, p := range allProbes {
 				pcre2Patterns = append(pcre2Patterns, p.Matches...)
+			}
+			if strings.Contains(engineNames, "hyperscan") {
+				pcre2Patterns = regex.PatternsHyperscanCannotCompile(pcre2Patterns)
+				log.Printf("pcre2: filtered to %d patterns (hyperscan rejected)", len(pcre2Patterns))
+			}
+			if strings.Contains(engineNames, "stdlib") {
+				pcre2Patterns = regex.PatternsStdlibCannotCompile(pcre2Patterns)
+				log.Printf("pcre2: filtered to %d patterns (stdlib rejected)", len(pcre2Patterns))
 			}
 			pc, err := regex.NewPCRE2(pcre2Patterns, numWorkers)
 			if err != nil {
@@ -79,7 +106,7 @@ func NewEngine(engineNames string, allProbes []probes.Probe, numWorkers int) (*E
 			return nil, fmt.Errorf("composite: %w", err)
 		}
 	}
-	return &Engine{inner: m}, nil
+	return &Engine{inner: m, numWorkers: numWorkers}, nil
 }
 
 func (e *Engine) Match(data [][]byte) ([][]regex.MatchResult, error) {
@@ -97,15 +124,14 @@ func (e *Engine) ProcessFile(path string, probeMatches map[string]int64) (*PerfM
 	}
 	defer f.Close()
 
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, fmt.Errorf("gzip %s: %w", path, err)
-	}
-	defer gr.Close()
-
-	// Stage 1a: read raw bytes from gzip
+	// Stage 1a: parallel gzip decompress + read
 	rawStart := time.Now()
+	gr, err := pgzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("pgzip %s: %w", path, err)
+	}
 	raw, err := io.ReadAll(gr)
+	gr.Close()
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -113,31 +139,43 @@ func (e *Engine) ProcessFile(path string, probeMatches map[string]int64) (*PerfM
 
 	// Stage 1b: split into lines
 	scanStart := time.Now()
-	lines := strings.Split(string(raw), "\n")
+	lines := bytes.Split(raw, []byte{'\n'})
 	m.ScanTime = time.Since(scanStart)
 
-	// Stage 1c: JSON parse
+	// Stage 1c+1d: JSON parse + normalize in parallel across workers
 	parseStart := time.Now()
-	records := make([]normalizer.ShodanRecord, 0, len(lines))
-	for _, line := range lines {
-		if line == "" {
-			continue
-		}
-		var rec normalizer.ShodanRecord
-		if err := json.Unmarshal([]byte(line), &rec); err == nil {
-			records = append(records, rec)
-		}
+	type parseChunk struct {
+		items [][]byte
+	}
+	parsed := make([]parseChunk, e.numWorkers)
+	var parseWg sync.WaitGroup
+	normEng := normalizer.Shodan{}
+	for w := 0; w < e.numWorkers; w++ {
+		parseWg.Add(1)
+		go func(worker int) {
+			defer parseWg.Done()
+			start := worker * len(lines) / e.numWorkers
+			end := (worker + 1) * len(lines) / e.numWorkers
+			out := make([][]byte, 0, end-start)
+			for _, line := range lines[start:end] {
+				if len(line) == 0 {
+					continue
+				}
+				var rec normalizer.ShodanRecord
+				if err := json.Unmarshal(line, &rec); err == nil {
+					out = append(out, normEng.Normalize(&rec))
+				}
+			}
+			parsed[worker] = parseChunk{items: out}
+		}(w)
+	}
+	parseWg.Wait()
+	batch := make([][]byte, 0, len(lines))
+	for _, pc := range parsed {
+		batch = append(batch, pc.items...)
 	}
 	m.ParseTime = time.Since(parseStart)
-
-	// Stage 1d: normalize
-	normStart := time.Now()
-	batch := make([][]byte, len(records))
-	normEng := normalizer.Shodan{}
-	for i, rec := range records {
-		batch[i] = normEng.Normalize(&rec)
-	}
-	m.NormTime = time.Since(normStart)
+	m.NormTime = 0
 
 	if len(batch) == 0 {
 		return m, nil
@@ -145,7 +183,7 @@ func (e *Engine) ProcessFile(path string, probeMatches map[string]int64) (*PerfM
 
 	// Stage 2: match
 	matchStart := time.Now()
-	results, err := e.Match(batch)
+	res, err := e.Match(batch)
 	if err != nil {
 		return nil, fmt.Errorf("match: %w", err)
 	}
@@ -154,9 +192,9 @@ func (e *Engine) ProcessFile(path string, probeMatches map[string]int64) (*PerfM
 	// Stage 3: prioritize + write log + count
 	writeStart := time.Now()
 
-	for i, r := range results {
+	for i, r := range res {
 		r = PrioritizeMatches(r)
-		results[i] = r
+		res[i] = r
 		m.TotalMatches += int64(len(r))
 		for _, mr := range r {
 			if mr.ProbeName != "" {
@@ -165,7 +203,7 @@ func (e *Engine) ProcessFile(path string, probeMatches map[string]int64) (*PerfM
 		}
 	}
 
-	for i, r := range results {
+	for i, r := range res {
 		if len(r) > 0 {
 			fmt.Printf("--- request %d ---\n", i)
 			for _, mr := range r {

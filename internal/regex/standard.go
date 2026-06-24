@@ -33,22 +33,26 @@ type Standard struct {
 	numWorkers int
 }
 
+func prepareStdlibExpr(raw string, flags string) string {
+	expr := strings.ReplaceAll(raw, "\\0", "\\x00")
+	expr = strings.ReplaceAll(expr, "\\a", "\\x07")
+	expr = strings.ReplaceAll(expr, "\\e", "\\x1b")
+	if strings.ContainsRune(flags, 'i') {
+		expr = "(?i)" + expr
+	}
+	if strings.ContainsRune(flags, 's') {
+		expr = "(?s)" + expr
+	}
+	return expr
+}
+
 func NewStandard(patterns []probes.Pattern, numWorkers int) (*Standard, error) {
 	if numWorkers <= 0 {
 		return nil, fmt.Errorf("numWorkers must be positive, got %d", numWorkers)
 	}
 	var compiled []stdPattern
 	for _, p := range patterns {
-		expr := p.RawExpr
-		expr = strings.ReplaceAll(expr, "\\0", "\\x00")
-		expr = strings.ReplaceAll(expr, "\\a", "\\x07")
-		expr = strings.ReplaceAll(expr, "\\e", "\\x1b")
-		if strings.ContainsRune(p.Flags, 'i') {
-			expr = "(?i)" + expr
-		}
-		if strings.ContainsRune(p.Flags, 's') {
-			expr = "(?s)" + expr
-		}
+		expr := prepareStdlibExpr(p.RawExpr, p.Flags)
 		re, err := regexp.Compile(expr)
 		if err != nil {
 			log.Printf("std: failed to compile [%s/%s]: %v", p.ProbeName, p.ServiceName, err)
@@ -65,6 +69,16 @@ func NewStandard(patterns []probes.Pattern, numWorkers int) (*Standard, error) {
 	}
 	log.Printf("std: compiled %d patterns", len(compiled))
 	return &Standard{patterns: compiled, numWorkers: numWorkers}, nil
+}
+
+func PatternsStdlibCannotCompile(patterns []probes.Pattern) []probes.Pattern {
+	var out []probes.Pattern
+	for _, p := range patterns {
+		if _, err := regexp.Compile(prepareStdlibExpr(p.RawExpr, p.Flags)); err != nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (m *Standard) Close() {}
